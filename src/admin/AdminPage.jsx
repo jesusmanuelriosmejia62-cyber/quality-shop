@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { supabase, uploadImage, imgUrl } from '../supabase'
 import { useCatalog } from '../CatalogContext'
 import FloatingLogo from '../components/FloatingLogo'
+import { replaceRows, firstRepeated } from './replaceRows'
 
 const SIZE_PRESETS = {
   Ropa: ['S', 'M', 'L', 'XL'],
@@ -80,6 +81,10 @@ function ProductForm({ initial, cats, onSaved, onCancel }) {
   const save = async (e) => {
     e.preventDefault()
     if (!f.name.trim()) return setError('Escribe el nombre de la prenda')
+    const repeatedSize = firstRepeated(f.sizes.map((s) => s.size).filter((s) => s.trim()))
+    if (repeatedSize) return setError(`La talla "${repeatedSize}" está repetida. Deja una sola fila por talla y, si hay más unidades, súmalas en la cantidad.`)
+    const repeatedColor = firstRepeated(f.colors.map((c) => c.name).filter((c) => c.trim()))
+    if (repeatedColor) return setError(`El color "${repeatedColor}" está repetido. Deja una sola fila por color.`)
     setSaving(true)
     setError('')
     try {
@@ -101,29 +106,24 @@ function ProductForm({ initial, cats, onSaved, onCancel }) {
         const { data, error: err } = await supabase.from('products').insert(payload).select('id').single()
         if (err) throw err
         id = data.id
+        // Si algo falla más abajo, al volver a pulsar Guardar se actualiza esta misma prenda en vez de crear otra
+        set({ id })
       }
 
-      // Tallas y colores: se reemplazan por lo que hay en el formulario
-      await supabase.from('product_sizes').delete().eq('product_id', id)
+      // Tallas y colores: se guardan los del formulario y solo después se borran los que sobran
       const sizes = f.sizes
         .filter((s) => s.size.trim())
         .map((s) => ({ product_id: id, size: s.size.trim(), stock: Math.max(0, parseInt(s.stock, 10) || 0) }))
-      if (sizes.length) {
-        const { error: err } = await supabase.from('product_sizes').insert(sizes)
-        if (err) throw err
-      }
+      await replaceRows(supabase, 'product_sizes', id, sizes, 'size')
 
-      await supabase.from('product_colors').delete().eq('product_id', id)
       const colors = f.colors
         .filter((c) => c.name.trim())
         .map((c, i) => ({ product_id: id, name: c.name.trim(), hex: c.hex || '#111111', photos: c.photos, sort: i }))
-      if (colors.length) {
-        const { error: err } = await supabase.from('product_colors').insert(colors)
-        if (err) throw err
-      }
+      await replaceRows(supabase, 'product_colors', id, colors, 'name')
       onSaved()
     } catch (err) {
-      setError(err.message || 'No se pudo guardar')
+      const msg = err.message || ''
+      setError(/duplicate key/i.test(msg) ? 'Hay una talla o un color repetido. Deja una sola fila por talla o por color.' : msg || 'No se pudo guardar')
       setSaving(false)
     }
   }
